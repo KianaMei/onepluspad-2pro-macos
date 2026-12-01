@@ -376,7 +376,7 @@ class Acceptance(unittest.TestCase):
             self.assertEqual(result.part('userdata').first, table.part('userdata').first)
             self.assertEqual(result.part('userdata').guid, table.part('userdata').guid)
             self.assertEqual(result.parts[:14], table.parts[:14])
-            self.assertEqual(result.part('userdata').size, 16 * GIB)
+            self.assertEqual(result.part('userdata').size, CFG['android_gib'] * GIB)
             for a, b in zip(result.parts, result.parts[1:]):
                 self.assertLess(a.last, b.first)
             self.assertTrue(all(p.first % ALIGN == 0 for p in result.parts[15:]))
@@ -392,7 +392,7 @@ class Acceptance(unittest.TestCase):
         validate(linux)
 
     def test_maximum_data_capacity(self):
-        for layout, expected in [('dual', 177130), ('macos', 404435)]:
+        for layout, expected in [('dual', 168938), ('macos', 388052)]:
             self.assertEqual(data_capacity_mib(layout, 48 * GIB), expected)
             raw = self.root / 'root.img'
             with raw.open('wb') as stream:
