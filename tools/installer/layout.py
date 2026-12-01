@@ -99,10 +99,28 @@ def validate(table):
          'Only the documented 512 GB disk geometry is supported')
     need([p.number for p in table.parts] == list(range(1, len(table.parts) + 1)), 'Unexpected partition numbering')
     need(len({p.name for p in table.parts}) == len(table.parts), 'Duplicate partition names')
-    for part, fixed in zip(table.parts, CFG['protected']):
+    protected = CFG['protected']
+    need(len(table.parts) >= len(protected), 'Missing protected partitions')
+    i = 0
+    while i < len(protected):
+        part, fixed = table.parts[i], protected[i]
+        if (i + 1 < len(protected) and fixed['name'].endswith('_a') and
+                protected[i + 1]['name'] == fixed['name'][:-2] + '_b'):
+            part_b, fixed_b = table.parts[i + 1], protected[i + 1]
+            need((part.number, part.first, part.last, part.name) ==
+                 (fixed['number'], fixed['first'], fixed['last'], fixed['name']),
+                 f'Protected partition {part.number} differs from the supported layout')
+            need((part_b.number, part_b.first, part_b.last, part_b.name) ==
+                 (fixed_b['number'], fixed_b['first'], fixed_b['last'], fixed_b['name']),
+                 f'Protected partition {part_b.number} differs from the supported layout')
+            need(sorted((part.kind, part_b.kind)) == sorted((fixed['type'], fixed_b['type'])),
+                 f'Protected partition {part.number}/{part_b.number} type differs from the supported layout')
+            i += 2
+            continue
         need((part.number, part.first, part.last, part.name, part.kind) ==
              (fixed['number'], fixed['first'], fixed['last'], fixed['name'], fixed['type']),
              f'Protected partition {part.number} differs from the supported layout')
+        i += 1
     need(len(table.parts) >= 15, 'Missing userdata')
     data = table.part('userdata')
     need(data.number == 15 and data.first == CFG['userdata_first_lba'] and data.kind == ANDROID,
