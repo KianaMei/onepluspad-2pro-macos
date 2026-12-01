@@ -504,6 +504,25 @@ class Acceptance(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Data overlay'):
             plan(table, 'dual', 48 * GIB, 400 * GIB)
 
+    def test_swapped_ab_vbmeta_type_guids(self):
+        table = stock_table()
+        swapped = list(table.parts)
+        swapped[5], swapped[6] = replace(swapped[5], kind=swapped[6].kind), replace(swapped[6], kind=swapped[5].kind)
+        swapped[7], swapped[8] = replace(swapped[7], kind=swapped[8].kind), replace(swapped[8], kind=swapped[7].kind)
+        swapped_table = replace(table, parts=swapped)
+        self.assertEqual(validate(swapped_table), 'stock')
+        result = plan(swapped_table, 'macos', 48 * GIB, 50 * GIB)
+        self.assertEqual(result.parts[:14], swapped_table.parts[:14])
+        # Duplicate or foreign GUIDs on the pair must still be rejected.
+        dup = list(table.parts)
+        dup[5] = replace(dup[5], kind=dup[6].kind)
+        with self.assertRaisesRegex(ValueError, 'Protected partition 6/7'):
+            validate(replace(table, parts=dup))
+        foreign = list(table.parts)
+        foreign[5] = replace(foreign[5], kind=GUID)
+        with self.assertRaisesRegex(ValueError, 'Protected partition 6/7'):
+            validate(replace(table, parts=foreign))
+
     def test_macos_install(self):
         app = self.app(apply=True, table=stock_table())
         self.run_app(app)
