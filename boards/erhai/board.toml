@@ -501,7 +501,7 @@ disk_sectors = 124196864
 last_usable_lba = 124196858
 userdata_first_lba = 3617586
 alignment_bytes = 8388608
-android_gib = 16
+android_gib = 32
 linux_root_gib = 60
 # macos_root is at least this large, so a later, larger system volume can be flashed in place
 # without repartitioning and erasing Data.
