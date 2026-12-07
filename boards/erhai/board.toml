@@ -526,7 +526,7 @@ disk_sectors = 124196864
 last_usable_lba = 124196858
 userdata_first_lba = 3617586
 alignment_bytes = 8388608
-android_gib = 16
+android_gib = 32
 linux_root_gib = 60
 # Dedicated macOS NVRAM partition after macos_esp; sized to alignment_bytes (8 MiB),
 # the minimum aligned GPT allocation on this layout.

@@ -655,7 +655,7 @@ class Acceptance(unittest.TestCase):
             self.assertEqual(result.part('userdata').first, table.part('userdata').first)
             self.assertEqual(result.part('userdata').guid, table.part('userdata').guid)
             self.assertEqual(result.parts[:14], table.parts[:14])
-            self.assertEqual(result.part('userdata').size, 16 * GIB)
+            self.assertEqual(result.part('userdata').size, CFG['android_gib'] * GIB)
             for a, b in zip(result.parts, result.parts[1:]):
                 self.assertLess(a.last, b.first)
             self.assertTrue(all(p.first % ALIGN == 0 for p in result.parts[15:]))
@@ -672,12 +672,12 @@ class Acceptance(unittest.TestCase):
     def test_nvram_carved_from_macos_preserves_linux_sectors(self):
         parts = [Partition(p['number'], p['first'], p['last'], p['name'], p['type'], GUID)
                  for p in CFG['protected']]
-        for n, first, last, name in [(15, 3617586, 7811889, 'userdata'),
-                                    (16, 7813120, 23541759, 'linux_rootfs'),
-                                    (17, 23541760, 66004991, 'linux_data'),
-                                    (18, 66004992, 66267135, 'macos_esp'),
-                                    (19, 66267136, 78850047, 'macos_root'),
-                                    (20, 78850048, 124196858, 'macos_data')]:
+        for n, first, last, name in [(15, 3617586, 12006193, 'userdata'),
+                                    (16, 12007424, 27736063, 'linux_rootfs'),
+                                    (17, 27736064, 68102143, 'linux_data'),
+                                    (18, 68102144, 68364287, 'macos_esp'),
+                                    (19, 68364288, 80947199, 'macos_root'),
+                                    (20, 80947200, 124196858, 'macos_data')]:
             parts.append(Partition(n, first, last, name, TYPES[name], GUID))
         current_table = Table(CFG['disk_sectors'], CFG['last_usable_lba'], GUID, parts)
         self.assertEqual(validate(current_table), 'linux-macos')
@@ -686,13 +686,13 @@ class Acceptance(unittest.TestCase):
             planned = plan(current_table, layout, 48 * GIB, 50 * GIB)
             self.assertEqual(validate(planned), 'linux-macos')
             self.assertEqual([(p.number, p.first, p.last, p.name) for p in planned.parts[14:]], [
-                (15, 3617586, 7811889, 'userdata'),
-                (16, 7813120, 23541759, 'linux_rootfs'),
-                (17, 23541760, 66004991, 'linux_data'),
-                (18, 66004992, 66267135, 'macos_esp'),
-                (19, 66267136, 66269183, 'macos_nvram'),
-                (20, 66269184, 78852095, 'macos_root'),
-                (21, 78852096, 124196858, 'macos_data'),
+                (15, 3617586, 12006193, 'userdata'),
+                (16, 12007424, 27736063, 'linux_rootfs'),
+                (17, 27736064, 68102143, 'linux_data'),
+                (18, 68102144, 68364287, 'macos_esp'),
+                (19, 68364288, 68366335, 'macos_nvram'),
+                (20, 68366336, 80949247, 'macos_root'),
+                (21, 80949248, 124196858, 'macos_data'),
             ])
             nvram = planned.part('macos_nvram')
             self.assertEqual(nvram.kind, TYPES['macos_nvram'])
@@ -702,11 +702,11 @@ class Acceptance(unittest.TestCase):
             planned = plan(current_table, layout, 48 * GIB, 50 * GIB)
             self.assertEqual(validate(planned), 'macos')
             self.assertEqual([(p.number, p.first, p.last, p.name) for p in planned.parts[14:]], [
-                (15, 3617586, 7811889, 'userdata'),
-                (16, 7813120, 8075263, 'macos_esp'),
-                (17, 8075264, 8077311, 'macos_nvram'),
-                (18, 8077312, 20660223, 'macos_root'),
-                (19, 20660224, 124196858, 'macos_data'),
+                (15, 3617586, 12006193, 'userdata'),
+                (16, 12007424, 12269567, 'macos_esp'),
+                (17, 12269568, 12271615, 'macos_nvram'),
+                (18, 12271616, 24854527, 'macos_root'),
+                (19, 24854528, 124196858, 'macos_data'),
             ])
             nvram = planned.part('macos_nvram')
             self.assertEqual(nvram.kind, TYPES['macos_nvram'])
@@ -715,10 +715,10 @@ class Acceptance(unittest.TestCase):
         # Pre-nvram macos-only layout remains accepted by validate().
         pre_macos_parts = [Partition(p['number'], p['first'], p['last'], p['name'], p['type'], GUID)
                            for p in CFG['protected']]
-        for n, first, last, name in [(15, 3617586, 7811889, 'userdata'),
-                                    (16, 7813120, 8075263, 'macos_esp'),
-                                    (17, 8075264, 20658175, 'macos_root'),
-                                    (18, 20658176, 124196858, 'macos_data')]:
+        for n, first, last, name in [(15, 3617586, 12006193, 'userdata'),
+                                    (16, 12007424, 12269567, 'macos_esp'),
+                                    (17, 12269568, 24852479, 'macos_root'),
+                                    (18, 24852480, 124196858, 'macos_data')]:
             pre_macos_parts.append(Partition(n, first, last, name, TYPES[name], GUID))
         self.assertEqual(validate(Table(CFG['disk_sectors'], CFG['last_usable_lba'], GUID, pre_macos_parts)), 'macos')
 
@@ -749,8 +749,8 @@ class Acceptance(unittest.TestCase):
             parts=[
                 replace(post_macos.parts[14]),
                 replace(post_macos.parts[15]),
-                replace(post_macos.parts[17], number=17, first=8075264, last=20658175),
-                replace(post_macos.parts[16], number=18, first=20658176, last=20660223),
+                replace(post_macos.parts[17], number=17, first=12269568, last=24852479),
+                replace(post_macos.parts[16], number=18, first=24852480, last=24854527),
                 replace(post_macos.parts[18]),
             ],
         )
@@ -760,10 +760,10 @@ class Acceptance(unittest.TestCase):
 
     def test_maximum_data_capacity(self):
         expected_mib = [
-            ('macos', 404427),
-            ('android-macos', 404427),
-            ('linux-macos', 177122),
-            ('android-linux-macos', 177122),
+            ('macos', 388044),
+            ('android-macos', 388044),
+            ('linux-macos', 168930),
+            ('android-linux-macos', 168930),
         ]
         raw = self.root / 'root.img'
         with raw.open('wb') as stream:
