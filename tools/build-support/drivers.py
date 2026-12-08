@@ -33,7 +33,7 @@ DRIVER_SPECS = {
             'a830-board', 'smoothness', 'irq-platform', 'fault-report', 'diagnostics-sysctl', 'frame-trace',
             'hangcheck-timeout', 'display-hold', 'hang-containment', 'gmu-cold-recovery', 'rscc-dump',
             'sleep-drop-display-floor', 'slumber-zero-vote',
-            'paged-alias-index', 'error-contract',
+            'paged-alias-index', 'error-contract', 'retired-fence-memstore',
         ),
     },
     'backlight': {
