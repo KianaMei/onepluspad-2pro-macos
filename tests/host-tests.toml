@@ -1325,6 +1325,11 @@ c++ -std=c++17 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanit
 '''
 
 [[test]]
+name = "ramblock-virtual-gpt"
+paths = ["drivers/common/ramblock/VirtualGpt.h", "drivers/common/ramblock/PersistOverlay.h", "drivers/common/ramblock/NativeRamBlock.cpp", "drivers/common/ramblock/tests/virtual-gpt.cpp"]
+run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/common/ramblock drivers/common/ramblock/tests/virtual-gpt.cpp -o $OUT/t && $OUT/t"
+
+[[test]]
 name = "kernel-darwin26-abi"
 paths = [
   "kernel/patches/xnu-12377.121.6/series",
