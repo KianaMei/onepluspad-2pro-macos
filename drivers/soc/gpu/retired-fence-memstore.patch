@@ -1,0 +1,325 @@
+diff --git a/package/PianoA830/adreno830/A830Fence.cpp b/package/PianoA830/adreno830/A830Fence.cpp
+index 33233a0..e414389 100755
+--- a/package/PianoA830/adreno830/A830Fence.cpp
++++ b/package/PianoA830/adreno830/A830Fence.cpp
+@@ -56,6 +56,64 @@ extern "C" uint64_t erhai_gpu_fence_irq_wakes(void)
+ 
+ A830Fence *A830Fence::instance() {return __atomic_load_n(&gInstance,__ATOMIC_ACQUIRE);}
+ 
++void A830Fence::publishFenceFlags() const
++{
++    volatile NativeAdrenoAbiFencePage *page=__atomic_load_n(&fence_page_,__ATOMIC_ACQUIRE);
++    if(!page)return;
++    const uint32_t flags=(lost()?NativeAdrenoFenceFlagLost:0u)|
++                         (polling()?NativeAdrenoFenceFlagPolling:0u)|
++                         (recovering()?NativeAdrenoFenceFlagRecovering:0u);
++    __atomic_store_n(&page->flags,flags,__ATOMIC_RELEASE);
++}
++
++void A830Fence::publishFencePage(uint32_t seq,bool force) const
++{
++    volatile NativeAdrenoAbiFencePage *page=__atomic_load_n(&fence_page_,__ATOMIC_ACQUIRE);
++    if(!page)return;
++    if(force) {
++        __atomic_store_n(&page->retired,seq,__ATOMIC_RELEASE);
++    } else if(!recovering()) {
++        uint32_t cur=__atomic_load_n(&page->retired,__ATOMIC_RELAXED);
++        while(static_cast<int32_t>(seq-cur)>0 &&
++              !__atomic_compare_exchange_n(&page->retired,&cur,seq,true,__ATOMIC_RELEASE,__ATOMIC_RELAXED)) {}
++    }
++    publishFenceFlags();
++}
++
++void A830Fence::setFencePage(volatile NativeAdrenoAbiFencePage *page)
++{
++    if(page) {
++        const uint32_t flags=(lost()?NativeAdrenoFenceFlagLost:0u)|
++                             (polling()?NativeAdrenoFenceFlagPolling:0u)|
++                             (recovering()?NativeAdrenoFenceFlagRecovering:0u);
++        __atomic_store_n(&page->version,NativeAdrenoFencePageVersion,__ATOMIC_RELAXED);
++        __atomic_store_n(&page->retired,completed(),__ATOMIC_RELAXED);
++        __atomic_store_n(&page->flags,flags,__ATOMIC_RELAXED);
++        __atomic_store_n(&page->recovery_epoch,0u,__ATOMIC_RELAXED);
++        __atomic_store_n(&page->reserved,0u,__ATOMIC_RELAXED);
++        __atomic_store_n(&page->magic,NativeAdrenoFencePageMagic,__ATOMIC_RELEASE);
++    }
++    __atomic_store_n(&fence_page_,page,__ATOMIC_RELEASE);
++}
++
++void A830Fence::beginRecovery()
++{
++    __atomic_store_n(&recovering_,true,__ATOMIC_RELEASE);
++    if(volatile NativeAdrenoAbiFencePage *page=__atomic_load_n(&fence_page_,__ATOMIC_ACQUIRE))
++        __atomic_add_fetch(&page->recovery_epoch,1u,__ATOMIC_ACQ_REL);
++    publishFenceFlags();
++}
++
++void A830Fence::endRecovery(bool recovered)
++{
++    if(volatile NativeAdrenoAbiFencePage *page=__atomic_load_n(&fence_page_,__ATOMIC_ACQUIRE)) {
++        if(recovered)__atomic_store_n(&page->retired,completed(),__ATOMIC_RELEASE);
++        __atomic_add_fetch(&page->recovery_epoch,1u,__ATOMIC_ACQ_REL);
++    }
++    __atomic_store_n(&recovering_,false,__ATOMIC_RELEASE);
++    publishFenceFlags();
++}
++
+ IOReturn A830Fence::start(const A830FenceConfig &config)
+ {
+     if(started_)return kIOReturnBusy;
+@@ -152,7 +210,12 @@ IOReturn A830Fence::wait(uint32_t seq,uint64_t deadline_abs,A830WaitStats *stats
+     s.returned=a830Now();
+     /* A waiter that saw its fence pass before the interrupt's top half measures those completions itself (while polling, the
+      * only ones measured before the DCVS thread's take). */
+-    if(result==kIOReturnSuccess)queueCompleted(s.returned,polling());
++    if(result==kIOReturnSuccess) {
++        publishFencePage(completed());
++        queueCompleted(s.returned,polling());
++    } else if(polling()) {
++        publishFenceFlags();
++    }
+     return result;
+ }
+ 
+@@ -174,6 +237,7 @@ IOReturn A830Fence::ringWaiter(void *cookie,uint32_t seq,uint32_t timeout_us,uin
+ void A830Fence::signal()
+ {
+     __atomic_fetch_add(&irq_seq_,1u,__ATOMIC_RELAXED);
++    publishFencePage(completed());
+     queueCompleted(a830Now(),false);
+     a830Wakeup(&event_);
+ }
+@@ -181,6 +245,7 @@ void A830Fence::signal()
+ void A830Fence::markLost()
+ {
+     __atomic_store_n(&lost_,true,__ATOMIC_RELEASE);
++    publishFenceFlags();
+     stopWatchdog();
+     wakeAll();
+ }
+@@ -188,6 +253,7 @@ void A830Fence::markLost()
+ void A830Fence::clearLost()
+ {
+     __atomic_store_n(&lost_,false,__ATOMIC_RELEASE);
++    publishFenceFlags();
+     startWatchdog();
+ }
+ 
+@@ -208,6 +274,7 @@ void A830Fence::forceComplete(uint32_t seq)
+     __atomic_store_n(&config_.memptrs[0],0u,__ATOMIC_RELAXED);
+     __atomic_store_n(&config_.memptrs[1],seq,__ATOMIC_RELEASE);
+     __atomic_thread_fence(__ATOMIC_SEQ_CST);
++    publishFencePage(seq,true);
+     wakeAll();
+ }
+ 
+@@ -406,6 +473,7 @@ void A830Fence::queuePass(uint64_t now)
+         if(seq==done)break;
+     }
+     __atomic_store_n(&q_seen_,done,__ATOMIC_RELEASE);
++    publishFencePage(done);
+     if(polled)__atomic_store_n(&q_polled_,1u,__ATOMIC_RELAXED);   /* seen without the fence interrupt: batched passes (4.13.5) */
+     if(measured)__atomic_fetch_add(&q_sum_,measured<<kSumBits|sum,__ATOMIC_RELAXED);
+     if(longest)atomicMax(&q_max_,longest);
+diff --git a/package/PianoA830/adreno830/A830Fence.h b/package/PianoA830/adreno830/A830Fence.h
+index 2268554..bc83508 100755
+--- a/package/PianoA830/adreno830/A830Fence.h
++++ b/package/PianoA830/adreno830/A830Fence.h
+@@ -2,6 +2,7 @@
+ #ifndef A830_FENCE_H
+ #define A830_FENCE_H
+ #include "A830Sched.h"
++#include "NativeAdrenoABI.h"
+ #include <IOKit/IOTypes.h>
+ #include <stddef.h>
+ #include <stdint.h>
+@@ -81,7 +82,8 @@ class A830Fence final {
+     uint32_t irq_seq_=0;         /* fence interrupts seen (the top half's fence_irq_seq) */
+     uint32_t submitted_=0;       /* newest seqno handed to the CP */
+     uint32_t retired_=0;         /* newest seqno the retire hook was given */
+-    bool started_=false,lost_=false,watchdog_armed_=false,watchdog_stopped_=false,any_submitted_=false;
++    volatile NativeAdrenoAbiFencePage *fence_page_=nullptr;   /* optional shared read-only retired-fence page */
++    bool started_=false,lost_=false,recovering_=false,watchdog_armed_=false,watchdog_stopped_=false,any_submitted_=false;
+     /* watchdog progress signature */
+     uint32_t wd_fence_=0,wd_rptr_shadow_=0,wd_rptr_=0,wd_ib1_rem_=0;
+     uint64_t wd_ib1_base_=0;
+@@ -117,6 +119,8 @@ class A830Fence final {
+     bool polling() const;      /* no fence interrupt can wake a waiter: no A830Irq, 332 not attached, off, or polled */
+     uint64_t sliceAbs() const; /* the safety slice with 332 on; A830_FENCE_POLL_SLICE_US while polling() */
+     void armWatchdog();
++    void publishFencePage(uint32_t seq,bool force=false) const;
++    void publishFenceFlags() const;
+     /* One accounting pass (q_busy_ held): queueSkip's seqno first, then every seqno up to the completed fence, in order. */
+     void queuePass(uint64_t now);
+     /* The external service time ahead of a render-server job (stamped at stamped with depth), from the jobs accounted before it;
+@@ -146,6 +150,9 @@ public:
+     /* After a successful recovery: waits work again and the watchdog may run. */
+     void clearLost();
+     bool lost() const {return __atomic_load_n(&lost_,__ATOMIC_ACQUIRE);}
++    bool recovering() const {return __atomic_load_n(&recovering_,__ATOMIC_ACQUIRE);}
++    void beginRecovery();
++    void endRecovery(bool recovered);
+     /* The submit path, after the WPTR write that made seq visible to the CP: arms the watchdog. A wait for a seqno beyond the
+      * newest one known does the same, so the watchdog runs whenever anybody waits for work. */
+     void submitted(uint32_t seq);
+@@ -184,6 +191,8 @@ public:
+     void takeQueueAt(Adreno830StatusQueue *out,uint64_t now);
+     uint32_t queueSeen() const {return __atomic_load_n(&q_seen_,__ATOMIC_ACQUIRE);}
+     void *event() {return &event_;}
++    /* Attach an optional 4 KiB read-only user-mapped page that mirrors retired seqno, flags and recovery epoch. */
++    void setFencePage(volatile NativeAdrenoAbiFencePage *page);
+     /* The device's fence (set by start(); null before): for the publish shell, the submit path and recovery. */
+     static A830Fence *instance();
+ };
+diff --git a/package/PianoA830/adreno830/NativeAdrenoABI.h b/package/PianoA830/adreno830/NativeAdrenoABI.h
+index df01631..a862db1 100755
+--- a/package/PianoA830/adreno830/NativeAdrenoABI.h
++++ b/package/PianoA830/adreno830/NativeAdrenoABI.h
+@@ -146,7 +146,33 @@ struct NativeAdrenoAbiDeviceInfo {
+     uint32_t flags;
+     uint32_t reserved;            /* zero */
+ };
++/* Read-only shared retired-fence page mapped through clientMemoryForType(NativeAdrenoFencePageType)
++ * with kIOMapReadOnly. Userspace checks magic/version at connect time and falls back to WaitFence
++ * whenever the page is absent, flags is non-zero (lost, polling, or recovering), recovery_epoch
++ * changed since the last confirmed WaitFence (so hang-containment per-context loss is observed),
++ * or a blocking wait is needed. */
++#ifndef NATIVE_ADRENO_FENCE_PAGE_ABI
++#define NATIVE_ADRENO_FENCE_PAGE_ABI 1
++enum {
++    NativeAdrenoFencePageType = 0x464Eu,  /* 'FN' clientMemoryForType selector */
++    NativeAdrenoFencePageMagic = (uint32_t)('F') << 24 | (uint32_t)('N') << 16 |
++                                 (uint32_t)('C') << 8 | (uint32_t)('1'),
++    NativeAdrenoFencePageVersion = 2u,
++    NativeAdrenoFenceFlagLost = 1u << 0,       /* A830Fence::markLost / native_adreno_device_lost */
++    NativeAdrenoFenceFlagPolling = 1u << 1,    /* A830Fence::polling(): IRQ off/polled, fall back to WaitFence */
++    NativeAdrenoFenceFlagRecovering = 1u << 2  /* S6 recovery active: WaitFence enforces halted/contextLost semantics */
++};
++struct NativeAdrenoAbiFencePage {
++    uint32_t magic;          /* NativeAdrenoFencePageMagic, stored last with release semantics */
++    uint32_t version;        /* NativeAdrenoFencePageVersion */
++    uint32_t retired;        /* latest retired 32-bit CP fence seqno (release-published) */
++    uint32_t flags;          /* NativeAdrenoFenceFlag* (release-published) */
++    uint32_t recovery_epoch; /* incremented on every recovery begin/end */
++    uint32_t reserved;       /* zero */
++};
++#endif
+ #if defined(__cplusplus)
++static_assert(sizeof(NativeAdrenoAbiFencePage) == 24, "ABI fence page layout");
+ static_assert(sizeof(NativeAdrenoAbiDeviceInfo) == 64, "ABI device info layout");
+ static_assert(sizeof(NativeAdrenoAbiParams) == 24, "ABI params layout");
+ static_assert(sizeof(NativeAdrenoAbiBoAlloc) == 16, "ABI alloc layout");
+diff --git a/package/PianoA830/adreno830/NativeAdrenoPublish.cpp b/package/PianoA830/adreno830/NativeAdrenoPublish.cpp
+index 1f92cff..68d8107 100755
+--- a/package/PianoA830/adreno830/NativeAdrenoPublish.cpp
++++ b/package/PianoA830/adreno830/NativeAdrenoPublish.cpp
+@@ -223,6 +223,8 @@ struct Published {
+ } g;
+ IOBufferMemoryDescriptor *gMailbox=nullptr;
+ volatile uint32_t *gMailboxWords=nullptr;
++IOBufferMemoryDescriptor *gFencePageDesc=nullptr;
++volatile NativeAdrenoAbiFencePage *gFencePage=nullptr;
+ bool gPollerStarted=false,gMailboxMapped=false;
+ uint32_t gMailboxDoorbell;   /* event only */
+ #ifdef ADRENO830_MACOS
+@@ -878,6 +880,13 @@ IOReturn AGXDeviceUserClient::clientMemoryForType(UInt32 type,IOOptionBits *opti
+         return kIOReturnSuccess;
+     }
+     if(type==NativeAdrenoMailboxType)return kIOReturnUnsupported;
++    if(type==NativeAdrenoFencePageType) {
++        if(!live_ || !gFencePageDesc)return kIOReturnNotReady;
++        gFencePageDesc->retain();
++        *memory=gFencePageDesc;
++        *options=kIOMapAnywhere|kIOMapReadOnly|kIOMapDefaultCache;
++        return kIOReturnSuccess;
++    }
+     if(!lock_)return kIOReturnNotReady;
+     native_adreno_view_diag[0]=native_adreno_view_diag[0]+1;
+     /* [5]: threads inside this function right now (a thread stuck here, on a lock or in a mapping, shows as a non-zero count that stays). */
+@@ -1725,6 +1734,7 @@ extern "C" void native_adreno_device_lost(uint32_t reason)
+     uint32_t expected=0;
+     if(!__atomic_compare_exchange_n(&g.gate.lost,&expected,reason,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))return;   /* already lost */
+     if(A830Fence *fence=A830Fence::instance())fence->markLost();
++    else if(gFencePage)__atomic_or_fetch(&gFencePage->flags,NativeAdrenoFenceFlagLost,__ATOMIC_RELEASE);
+     native_adreno_fault_stats[2]=native_adreno_fault_stats[2]+1;native_adreno_fault_stats[7]=reason;
+     adreno830_status_add32(&adreno830_status.faults,1);
+ #ifdef ADRENO830_MACOS
+@@ -1749,7 +1759,13 @@ extern "C" void native_adreno_device_lost(uint32_t reason)
+ static void beginRecoveryGate()
+ {
+     __atomic_store_n(&g.gate.recovering,1u,__ATOMIC_RELEASE);
+-    if(A830Fence *fence=A830Fence::instance())fence->wakeAll();
++    if(A830Fence *fence=A830Fence::instance()) {
++        fence->beginRecovery();
++        fence->wakeAll();
++    } else if(gFencePage) {
++        __atomic_add_fetch(&gFencePage->recovery_epoch,1u,__ATOMIC_ACQ_REL);
++        __atomic_or_fetch(&gFencePage->flags,NativeAdrenoFenceFlagRecovering,__ATOMIC_RELEASE);
++    }
+     native_adreno_fault_stats[3]=native_adreno_fault_stats[3]+1;
+ }
+ extern "C" void native_adreno_recovery_begin(bool charge_culprit)
+@@ -1941,12 +1957,22 @@ extern "C" void native_adreno_recovery_end(bool recovered,uint8_t cause)
+             if(A830Fence *fence=A830Fence::instance())fence->clearLost();
+         }
+         __atomic_store_n(&g.gate.recovering,0u,__ATOMIC_RELEASE);
++        if(A830Fence *fence=A830Fence::instance())fence->endRecovery(recovered);
++        else if(gFencePage) {
++            __atomic_add_fetch(&gFencePage->recovery_epoch,1u,__ATOMIC_ACQ_REL);
++            __atomic_and_fetch(&gFencePage->flags,~NativeAdrenoFenceFlagRecovering,__ATOMIC_RELEASE);
++        }
+         return;
+     }
+     if(!recovered) {
+         native_adreno_device_lost(A830Recovery::reasonOf(cause));
+         IOLockLock(g.lock);
+         __atomic_store_n(&g.gate.recovering,0u,__ATOMIC_RELEASE);
++        if(A830Fence *fence=A830Fence::instance())fence->endRecovery(false);
++        else if(gFencePage) {
++            __atomic_add_fetch(&gFencePage->recovery_epoch,1u,__ATOMIC_ACQ_REL);
++            __atomic_and_fetch(&gFencePage->flags,~NativeAdrenoFenceFlagRecovering,__ATOMIC_RELEASE);
++        }
+         IOLockWakeup(g.lock,&g.gate.recovering,false);
+         IOLockUnlock(g.lock);
+         return;
+@@ -1966,6 +1992,11 @@ extern "C" void native_adreno_recovery_end(bool recovered,uint8_t cause)
+     (void)g.gate.reopen([] {
+         if(A830Fence *fence=A830Fence::instance())fence->clearLost();
+     },reapOrphans);
++    if(A830Fence *fence=A830Fence::instance())fence->endRecovery(true);
++    else if(gFencePage) {
++        __atomic_add_fetch(&gFencePage->recovery_epoch,1u,__ATOMIC_ACQ_REL);
++        __atomic_and_fetch(&gFencePage->flags,~NativeAdrenoFenceFlagRecovering,__ATOMIC_RELEASE);
++    }
+     IOLockWakeup(g.lock,&g.gate.recovering,false);
+     IOLockUnlock(g.lock);
+ }
+@@ -2195,6 +2226,28 @@ extern "C" IOReturn native_adreno_publish(NativeAdrenoVm *vm,NativeAdrenoSubmit
+     if(replayStore && submit->attachReplayStore(replayStore,NativeAdrenoSubmitReplayStoreWords)!=kIOReturnSuccess)replayStore=nullptr;
+     /* An unmap waits only for the buffer's own last use (NativeAdrenoVm::noteUse): the VM reads the CP's completed fence. */
+     if(ring->memptrs())vm->setFenceSource(ring->memptrs()+1);
++    if(!gFencePageDesc) {
++        gFencePageDesc=IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task,kIODirectionInOut,4096,4096);
++        if(gFencePageDesc) {
++            if(void *bytes=gFencePageDesc->getBytesNoCopy()) {
++                memset(bytes,0,4096);
++                gFencePage=static_cast<volatile NativeAdrenoAbiFencePage *>(bytes);
++            }
++        }
++    }
++    if(gFencePage) {
++        if(A830Fence *fence=A830Fence::instance()) {
++            fence->setFencePage(gFencePage);
++        } else {
++            const uint32_t initial=ring->memptrs()?__atomic_load_n(&ring->memptrs()[1],__ATOMIC_ACQUIRE):0u;
++            __atomic_store_n(&gFencePage->version,NativeAdrenoFencePageVersion,__ATOMIC_RELAXED);
++            __atomic_store_n(&gFencePage->retired,initial,__ATOMIC_RELAXED);
++            __atomic_store_n(&gFencePage->flags,NativeAdrenoFenceFlagPolling,__ATOMIC_RELAXED);
++            __atomic_store_n(&gFencePage->recovery_epoch,0u,__ATOMIC_RELAXED);
++            __atomic_store_n(&gFencePage->reserved,0u,__ATOMIC_RELAXED);
++            __atomic_store_n(&gFencePage->magic,NativeAdrenoFencePageMagic,__ATOMIC_RELEASE);
++        }
++    }
+     NativeAdrenoGpuPublished *service=new NativeAdrenoGpuPublished;
+     if(!service || !service->init() || !service->attach(IOService::getPlatform())) {
+         if(service)service->release();

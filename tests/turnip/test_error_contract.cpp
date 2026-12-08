@@ -73,7 +73,28 @@ enum {
    kIOMapAnywhere = 1u,
    kIOMapWriteCombineCache = 2u,
    kIOMapCopybackCache = 4u,
+   kIOMapReadOnly = 8u,
 };
+#ifndef NATIVE_ADRENO_FENCE_PAGE_ABI
+#define NATIVE_ADRENO_FENCE_PAGE_ABI 1
+enum {
+   NativeAdrenoFencePageType = 0x464Eu,
+   NativeAdrenoFencePageMagic = (uint32_t)('F') << 24 | (uint32_t)('N') << 16 |
+                                (uint32_t)('C') << 8 | (uint32_t)('1'),
+   NativeAdrenoFencePageVersion = 2u,
+   NativeAdrenoFenceFlagLost = 1u << 0,
+   NativeAdrenoFenceFlagPolling = 1u << 1,
+   NativeAdrenoFenceFlagRecovering = 1u << 2,
+};
+struct NativeAdrenoAbiFencePage {
+   uint32_t magic;
+   uint32_t version;
+   uint32_t retired;
+   uint32_t flags;
+   uint32_t recovery_epoch;
+   uint32_t reserved;
+};
+#endif
 
 enum VkResult {
    VK_SUCCESS = 0,
@@ -875,6 +896,9 @@ static struct {
    unsigned queue_capacity;
    uint32_t last_fence;
    uint64_t submitted;
+   const NativeAdrenoAbiFencePage *fence_page;
+   mach_vm_address_t fence_page_addr;
+   uint32_t fence_page_epoch;
    NativeAdrenoAbiDeviceInfo info;
    NativeAdrenoAbiParams params;
 } dw;
